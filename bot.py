@@ -112,7 +112,7 @@ async def post_facebook(key, url, kind, caption):
 
 async def publish(kind, url, caption, targets):
     if not META_TOKEN:
-        return ["META_ACCESS_TOKEN is not set yet, so I cannot post."]
+        return [f"Not posted: META_ACCESS_TOKEN is not set yet. Public link of your file:\n{url}"]
     out = []
     for t in targets:
         label = {"instagram": "Instagram", "fx": "FX Pulse Bangla", "deep": "Deep Realities"}[t]
@@ -180,7 +180,7 @@ async def process(update, name, kind, plan):
         await msg.reply_text("BASE_URL is not set, so I cannot make a public link.")
         return
     targets = plan["targets"]
-    if plan["when"]:
+    if plan["when"] and META_TOKEN:
         try:
             ts = datetime.strptime(plan["when"], "%Y-%m-%d %H:%M").replace(tzinfo=TZ).timestamp()
         except ValueError:
@@ -191,7 +191,7 @@ async def process(update, name, kind, plan):
             save_jobs(jobs)
             await msg.reply_text(f"Scheduled for {plan['when']} -> {', '.join(targets)}")
             return
-    await msg.reply_text("Posting...")
+    await msg.reply_text("Working...")
     res = await publish(kind, f"{BASE_URL}/m/{name}", plan["caption"], targets)
     await msg.reply_text("\n".join(res))
 
