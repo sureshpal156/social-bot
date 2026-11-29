@@ -25,6 +25,7 @@ PAGES = {
     "deep": os.environ.get("DEEP_PAGE_ID", "1352400457967654"),
 }
 LABEL = {"fx": "FX Pulse Bangla", "deep": "Deep Realities", "yt": "YouTube"}
+APPNAME = {"FacebookV2CLIAPI": "Facebook Pages", "YouTubeV4CLIAPI": "YouTube"}
 BASE_URL = (os.environ.get("BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL", "")).rstrip("/")
 TZ = timezone(timedelta(hours=float(os.environ.get("TZ_OFFSET_HOURS", "5.5"))))
 
@@ -165,15 +166,13 @@ async def zapier_call(tool, args, pre=None):
 
         await rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "social-bot", "version": "1.0"}}})
         await rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, notify=True)
-        tl = await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-        names = [t.get("name") for t in ((tl or {}).get("result") or {}).get("tools", [])]
-        dbg = f" | tools={names}"
+        await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         for n, (ptool, pargs) in enumerate(pre or []):
             try:
                 pm = await rpc({"jsonrpc": "2.0", "id": 10 + n, "method": "tools/call", "params": {"name": ptool, "arguments": pargs}})
-                dbg += f" | inspect={rtext(pm)[:500]}"
+                dbg += f" | {ptool}={rtext(pm)[:300]}"
             except Exception as e:
-                dbg += f" | inspect failed: {e}"
+                dbg += f" | {ptool} failed: {e}"
         msg = await rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args}})
     if not msg:
         raise RuntimeError("empty answer from Zapier" + dbg)
@@ -202,7 +201,11 @@ async def post_job(job):
                 args = {"selected_api": "FacebookV2CLIAPI", "action": "page_video", "tool_name": "facebook_pages_create_page_video", "params": {"page": PAGES[t], "source": url, "description": caption, "title": title}}
             else:
                 args = {"selected_api": "YouTubeV4CLIAPI", "action": "upload_video", "tool_name": "youtube_upload_video", "params": {"video": url, "title": title, "description": caption, "privacy_status": "public", "made_for_kids": False, "notify_subscribers": False}}
-            pre = [("inspect_zapier_actions", {"selected_api": args["selected_api"]})]
+            sel = args["selected_api"]
+            pre = [
+                ("enable_zapier_action", {"selected_api": sel, "app_display_name": APPNAME[sel]}),
+                ("inspect_zapier_actions", {"selected_api": sel}),
+            ]
             txt = await zapier_call("execute_zapier_write_action", args, pre)
             out.append(f"{LABEL[t]}: OK {txt[:150]}")
         except Exception as e:
@@ -250,7 +253,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if ts == 0.0:
         await msg.reply_text(f"\u098f\u0996\u09a8\u0987 \u09aa\u09cb\u09b8\u09cd\u099f \u0995\u09b0\u099b\u09bf: {fname} -> {where} ({cap_note})")
         res = await post_job(job)
-        await msg.reply_text("\n".join(res))
+        await msg.reply_text("\n".join(res)[:3900])
         return
     jobs = load_jobs()
     jobs.append(job)
@@ -315,8 +318,11 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_zapier(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
-        pre = [("inspect_zapier_actions", {"selected_api": "FacebookV2CLIAPI"})]
-        await zapier_call("inspect_zapier_actions", {"selected_api": "YouTubeV4CLIAPI"}, pre)
+        pre = [
+            ("enable_zapier_action", {"selected_api": "FacebookV2CLIAPI", "app_display_name": "Facebook Pages"}),
+            ("inspect_zapier_actions", {"selected_api": "FacebookV2CLIAPI"}),
+        ]
+        await zapier_call("list_zapier_connections", {"selected_api": "FacebookV2CLIAPI"}, pre)
         await update.message.reply_text("zapier ok")
     except Exception as e:
         await update.message.reply_text(f"zapier check: {e}"[:3500])
