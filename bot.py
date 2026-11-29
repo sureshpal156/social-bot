@@ -185,9 +185,9 @@ async def post_job(job):
     for t in job["targets"]:
         try:
             if t in ("fx", "deep"):
-                args = {"selected_api": "FacebookV2CLIAPI", "action": "page_video", "params": {"page": PAGES[t], "source": url, "description": caption, "title": title}}
+                args = {"selected_api": "FacebookV2CLIAPI", "action": "page_video", "tool_name": "facebook_pages_create_page_video", "params": {"page": PAGES[t], "source": url, "description": caption, "title": title}}
             else:
-                args = {"selected_api": "YouTubeV4CLIAPI", "action": "upload_video", "params": {"video": url, "title": title, "description": caption, "privacy_status": "public", "made_for_kids": False, "notify_subscribers": False}}
+                args = {"selected_api": "YouTubeV4CLIAPI", "action": "upload_video", "tool_name": "youtube_upload_video", "params": {"video": url, "title": title, "description": caption, "privacy_status": "public", "made_for_kids": False, "notify_subscribers": False}}
             txt = await zapier_call("execute_zapier_write_action", args)
             out.append(f"{LABEL[t]}: OK {txt[:150]}")
         except Exception as e:
