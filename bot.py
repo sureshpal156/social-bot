@@ -1,4 +1,5 @@
 import asyncio
+import html
 import json
 import logging
 import os
@@ -17,15 +18,13 @@ log = logging.getLogger("bot")
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 OWNER = int(os.environ.get("ALLOWED_USER_ID", "0") or 0)
-ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
-META_TOKEN = os.environ.get("META_ACCESS_TOKEN", "")
-GV = os.environ.get("GRAPH_VERSION", "v23.0")
-IG_ID = os.environ.get("IG_USER_ID", "17841475294934453")
+ZAPIER_URL = os.environ.get("ZAPIER_MCP_URL", "")
+FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID", "1-2OeCBWP7Vb9ahu1mH6MV0Rh5lVnyG5n")
 PAGES = {
     "fx": os.environ.get("FX_PAGE_ID", "1249537901572162"),
     "deep": os.environ.get("DEEP_PAGE_ID", "1352400457967654"),
 }
+LABEL = {"fx": "FX Pulse Bangla", "deep": "Deep Realities", "yt": "YouTube"}
 BASE_URL = (os.environ.get("BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL", "")).rstrip("/")
 TZ = timezone(timedelta(hours=float(os.environ.get("TZ_OFFSET_HOURS", "5.5"))))
 
@@ -34,20 +33,23 @@ MEDIA = DATA + "/media"
 JOBS = DATA + "/jobs.json"
 VIDEO_EXT = {".mp4", ".mov"}
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
-for d in (DATA, MEDIA, DATA + "/dl"):
+for d in (DATA, MEDIA):
     os.makedirs(d, exist_ok=True)
 
 HELP = (
-    "Send me a photo or video with a caption, e.g.\n"
-    "post to instagram and fx at 6pm: Nice evening\n\n"
-    "Or send a Google Drive link (file shared as Anyone with the link) with the time and caption.\n"
-    "Targets: instagram, fx (FX Pulse Bangla), deep (Deep Realities).\n"
-    "/jobs shows scheduled posts."
+    "\u09ab\u09be\u0987\u09b2\u09c7\u09b0 \u09a8\u09be\u09ae \u0986\u09b0 \u09b8\u09ae\u09af\u09bc \u09b2\u09bf\u0996\u09c1\u09a8, \u09af\u09c7\u09ae\u09a8:\n"
+    "mishti 12:30\n"
+    "mishti 6pm\n"
+    "mishti now\n"
+    "mishti 18:00 kal   (\u0995\u09be\u09b2\u0995\u09c7\u09b0 \u099c\u09a8\u09cd\u09af)\n\n"
+    "\u09a1\u09bf\u09ab\u09b2\u09cd\u099f: FX Pulse Bangla + YouTube\n"
+    "\u09b6\u09c1\u09a7\u09c1 \u098f\u0995\u099f\u09be\u09b0 \u099c\u09a8\u09cd\u09af \u09b2\u09bf\u0996\u09c1\u09a8: fx, yt, deep (\u09af\u09c7\u09ae\u09a8 mishti 12:30 yt)\n\n"
+    "/list  - Drive-\u098f\u09b0 \u09ab\u09be\u0987\u09b2\u0997\u09c1\u09b2\u09cb\n"
+    "/jobs  - \u09b8\u09ae\u09af\u09bc \u09a0\u09bf\u0995 \u0995\u09b0\u09be \u09aa\u09cb\u09b8\u09cd\u099f\n"
+    "/cancel mishti  - \u09ac\u09be\u09a4\u09bf\u09b2"
 )
 
-
-def new_name(ext):
-    return secrets.token_urlsafe(10) + ext
+TIME_RE = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", re.I)
 
 
 def load_jobs():
@@ -63,180 +65,203 @@ def save_jobs(jobs):
         json.dump(jobs, f)
 
 
-async def graph(method, path, **params):
-    url = f"https://graph.facebook.com/{GV}/{path}"
-    async with httpx.AsyncClient(timeout=180) as c:
-        if method == "POST":
-            r = await c.post(url, data=params)
-        else:
-            r = await c.get(url, params=params)
-    j = r.json()
-    if r.status_code >= 400 or "error" in j:
-        raise RuntimeError(j.get("error", {}).get("message", r.text))
-    return j
+def parse_when(tok, tomorrow):
+    t = tok.lower()
+    if t == "now":
+        return 0.0
+    m = TIME_RE.match(t)
+    if not m:
+        return None
+    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()
+    if ap == "pm" and h < 12:
+        h += 12
+    if ap == "am" and h == 12:
+        h = 0
+    if h > 23 or mi > 59:
+        return None
+    now = datetime.now(TZ)
+    dt = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+    if tomorrow:
+        dt = dt + timedelta(days=1)
+    elif dt <= now:
+        dt = dt + timedelta(days=1)
+    return dt.timestamp()
 
 
-async def post_instagram(url, kind, caption):
-    if kind == "video":
-        c = await graph("POST", f"{IG_ID}/media", media_type="REELS", video_url=url, caption=caption, access_token=META_TOKEN)
-        for _ in range(72):
-            s = await graph("GET", c["id"], fields="status_code", access_token=META_TOKEN)
-            if s.get("status_code") == "FINISHED":
-                break
-            if s.get("status_code") == "ERROR":
-                raise RuntimeError("Instagram could not process the video")
-            await asyncio.sleep(5)
-    else:
-        c = await graph("POST", f"{IG_ID}/media", image_url=url, caption=caption, access_token=META_TOKEN)
-    r = await graph("POST", f"{IG_ID}/media_publish", creation_id=c["id"], access_token=META_TOKEN)
-    return r["id"]
+async def drive_list():
+    url = f"https://drive.google.com/embeddedfolderview?id={FOLDER_ID}&hl=en"
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c:
+        r = await c.get(url, headers={"User-Agent": "Mozilla/5.0"})
+    items = []
+    for fid, title in re.findall(r'id="entry-([\w-]+)".*?class="flip-entry-title">([^<]*)<', r.text, re.S):
+        items.append((fid, html.unescape(title).strip()))
+    return items
 
 
-async def page_token(page_id):
-    try:
-        j = await graph("GET", page_id, fields="access_token", access_token=META_TOKEN)
-        return j.get("access_token", META_TOKEN)
-    except Exception:
-        return META_TOKEN
+def stem(n):
+    return os.path.splitext(n)[0].lower()
 
 
-async def post_facebook(key, url, kind, caption):
-    pid = PAGES[key]
-    tok = await page_token(pid)
-    if kind == "video":
-        r = await graph("POST", f"{pid}/videos", file_url=url, description=caption, access_token=tok)
-    else:
-        r = await graph("POST", f"{pid}/photos", url=url, caption=caption, access_token=tok)
-    return r.get("post_id") or r.get("id")
+def find_video(items, q):
+    q = q.lower()
+    vids = [(i, n) for i, n in items if os.path.splitext(n)[1].lower() in VIDEO_EXT and stem(n).startswith(q)]
+    exact = [v for v in vids if stem(v[1]) == q]
+    return exact or vids
 
 
-async def publish(kind, url, caption, targets):
-    if not META_TOKEN:
-        return [f"Not posted: META_ACCESS_TOKEN is not set yet. Public link of your file:\n{url}"]
-    out = []
-    for t in targets:
-        label = {"instagram": "Instagram", "fx": "FX Pulse Bangla", "deep": "Deep Realities"}[t]
+def find_caption(items, video_name, q):
+    txts = [(i, n) for i, n in items if n.lower().endswith(".txt")]
+    for i, n in txts:
+        if stem(n) == stem(video_name):
+            return i
+    for i, n in txts:
+        if stem(n).startswith(q.lower()):
+            return i
+    return None
+
+
+async def fetch_text(fid):
+    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c:
+        r = await c.get(f"https://drive.google.com/uc?export=download&id={fid}")
+    return r.content.decode("utf-8", "ignore").strip()
+
+
+def parse_rpc(r):
+    ct = r.headers.get("content-type", "")
+    if "text/event-stream" in ct:
+        for line in r.text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    j = json.loads(line[5:].strip())
+                except Exception:
+                    continue
+                if isinstance(j, dict) and ("result" in j or "error" in j):
+                    return j
+        return {}
+    return r.json() if r.text.strip() else {}
+
+
+async def zapier_call(tool, args):
+    if not ZAPIER_URL:
+        raise RuntimeError("ZAPIER_MCP_URL is not set")
+    hdr = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    async with httpx.AsyncClient(timeout=900) as c:
+
+        async def rpc(payload, notify=False):
+            r = await c.post(ZAPIER_URL, json=payload, headers=hdr)
+            sid = r.headers.get("mcp-session-id")
+            if sid:
+                hdr["Mcp-Session-Id"] = sid
+            if r.status_code >= 400:
+                raise RuntimeError(f"Zapier HTTP {r.status_code}: {r.text[:200]}")
+            return None if notify else parse_rpc(r)
+
+        await rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "social-bot", "version": "1.0"}}})
+        await rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, notify=True)
+        await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        msg = await rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args}})
+    if not msg:
+        raise RuntimeError("empty answer from Zapier")
+    if "error" in msg:
+        raise RuntimeError(json.dumps(msg["error"])[:300])
+    res = msg.get("result", {})
+    text = " ".join(x.get("text", "") for x in res.get("content", []) if isinstance(x, dict))
+    if res.get("isError"):
+        raise RuntimeError(text[:300] or "Zapier error")
+    return text
+
+
+async def post_job(job):
+    url = f"https://drive.google.com/uc?export=download&id={job['file_id']}"
+    caption = ""
+    if job.get("caption_id"):
         try:
-            if t == "instagram":
-                pid = await post_instagram(url, kind, caption)
+            caption = await fetch_text(job["caption_id"])
+        except Exception:
+            log.exception("caption fetch failed")
+    title = (caption.splitlines()[0] if caption else "")[:95] or stem(job["name"])
+    out = []
+    for t in job["targets"]:
+        try:
+            if t in ("fx", "deep"):
+                args = {"selected_api": "FacebookV2CLIAPI", "action": "page_video", "params": {"page": PAGES[t], "source": url, "description": caption, "title": title}}
             else:
-                pid = await post_facebook(t, url, kind, caption)
-            out.append(f"{label}: done ({pid})")
+                args = {"selected_api": "YouTubeV4CLIAPI", "action": "upload_video", "params": {"video": url, "title": title, "description": caption, "privacy_status": "public", "made_for_kids": False, "notify_subscribers": False}}
+            txt = await zapier_call("execute_zapier_write_action", args)
+            out.append(f"{LABEL[t]}: OK {txt[:150]}")
         except Exception as e:
-            out.append(f"{label}: failed - {e}")
+            out.append(f"{LABEL[t]}: FAILED {e}")
     return out
 
 
-async def parse_command(text):
-    default = {"targets": ["instagram", "fx"], "caption": text, "when": None, "drive": None}
-    if not ANTHROPIC_KEY or not text.strip():
-        return default
-    now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
-    system = (
-        "You turn a user's message into JSON for a social media posting bot. Return ONLY a JSON object with keys: "
-        "targets (array using instagram, fx, deep; fx is the Facebook Page FX Pulse Bangla, deep is the Facebook Page "
-        "Deep Realities; use [\"instagram\",\"fx\"] if none is named), "
-        "caption (the caption text to publish, empty string if none), "
-        "when (local time as YYYY-MM-DD HH:MM if the user wants it scheduled for later, otherwise null), "
-        "drive (a Google Drive link or file id if present, otherwise null). "
-        f"The current local time is {now}."
-    )
-    try:
-        async with httpx.AsyncClient(timeout=60) as c:
-            r = await c.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={"x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01"},
-                json={"model": MODEL, "max_tokens": 500, "system": system, "messages": [{"role": "user", "content": text}]},
-            )
-        t = r.json()["content"][0]["text"]
-        j = json.loads(re.search(r"\{.*\}", t, re.S).group(0))
-        targets = [x for x in j.get("targets", []) if x in ("instagram", "fx", "deep")] or default["targets"]
-        return {"targets": targets, "caption": j.get("caption") or "", "when": j.get("when"), "drive": j.get("drive")}
-    except Exception:
-        log.exception("parse_command failed")
-        return default
-
-
-def drive_download(ref):
-    import gdown
-
-    m = re.search(r"/d/([\w-]+)|[?&]id=([\w-]+)", ref)
-    fid = (m.group(1) or m.group(2)) if m else ref.strip()
-    tmp = gdown.download(id=fid, output=DATA + "/dl/", quiet=True)
-    if not tmp:
-        raise RuntimeError("Could not download. Is the file shared as Anyone with the link?")
-    ext = os.path.splitext(tmp)[1].lower()
-    kind = "video" if ext in VIDEO_EXT else "image" if ext in IMAGE_EXT else None
-    if not kind:
-        raise RuntimeError(f"Unsupported file type {ext or '?'}. Use mp4, mov, jpg or png.")
-    name = new_name(ext)
-    os.replace(tmp, os.path.join(MEDIA, name))
-    return name, kind
-
-
-async def process(update, name, kind, plan):
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
-    if not BASE_URL:
-        await msg.reply_text("BASE_URL is not set, so I cannot make a public link.")
+    parts = (msg.text or "").split()
+    if len(parts) < 2:
+        await msg.reply_text(HELP)
         return
-    targets = plan["targets"]
-    if plan["when"] and META_TOKEN:
-        try:
-            ts = datetime.strptime(plan["when"], "%Y-%m-%d %H:%M").replace(tzinfo=TZ).timestamp()
-        except ValueError:
-            ts = None
-        if ts and ts > time.time():
-            jobs = load_jobs()
-            jobs.append({"ts": ts, "name": name, "kind": kind, "caption": plan["caption"], "targets": targets, "when": plan["when"]})
-            save_jobs(jobs)
-            await msg.reply_text(f"Scheduled for {plan['when']} -> {', '.join(targets)}")
-            return
-    await msg.reply_text("Working...")
-    res = await publish(kind, f"{BASE_URL}/m/{name}", plan["caption"], targets)
-    await msg.reply_text("\n".join(res))
+    q = parts[0]
+    tomorrow = any(p.lower() in ("kal", "tomorrow") for p in parts[1:])
+    targets = [p.lower() for p in parts[1:] if p.lower() in ("fx", "yt", "deep")] or ["fx", "yt"]
+    ts = None
+    for p in parts[1:]:
+        ts = parse_when(p, tomorrow)
+        if ts is not None:
+            break
+    if ts is None:
+        await msg.reply_text(HELP)
+        return
+    try:
+        items = await drive_list()
+    except Exception as e:
+        await msg.reply_text(f"Drive \u09a5\u09c7\u0995\u09c7 \u09a4\u09be\u09b2\u09bf\u0995\u09be \u0986\u09a8\u09a4\u09c7 \u09aa\u09be\u09b0\u09bf\u09a8\u09bf: {e}")
+        return
+    if not items:
+        await msg.reply_text("Drive \u09ab\u09cb\u09b2\u09cd\u09a1\u09be\u09b0\u09c7 \u0995\u09bf\u099b\u09c1 \u09aa\u09be\u0987\u09a8\u09bf\u0964 \u09ab\u09cb\u09b2\u09cd\u09a1\u09be\u09b0 Anyone with the link \u0995\u09b0\u09be \u0986\u099b\u09c7 \u0995\u09bf?")
+        return
+    vids = find_video(items, q)
+    if not vids:
+        names = ", ".join(n for _, n in items)
+        await msg.reply_text(f"'{q}' \u09a8\u09be\u09ae\u09c7\u09b0 \u09ad\u09bf\u09a1\u09bf\u0993 \u09aa\u09be\u0987\u09a8\u09bf\u0964 \u09ab\u09cb\u09b2\u09cd\u09a1\u09be\u09b0\u09c7 \u0986\u099b\u09c7: {names}")
+        return
+    if len(vids) > 1:
+        await msg.reply_text("\u098f\u0995\u09be\u09a7\u09bf\u0995 \u09ae\u09bf\u09b2\u09c7\u099b\u09c7, \u09aa\u09c1\u09b0\u09cb \u09a8\u09be\u09ae \u09b2\u09bf\u0996\u09c1\u09a8: " + ", ".join(n for _, n in vids))
+        return
+    fid, fname = vids[0]
+    job = {"ts": ts, "file_id": fid, "name": fname, "caption_id": find_caption(items, fname, q), "targets": targets, "when": "now" if ts == 0.0 else datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d %H:%M")}
+    cap_note = "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09ab\u09be\u0987\u09b2 \u0986\u099b\u09c7" if job["caption_id"] else "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09ab\u09be\u0987\u09b2 \u09aa\u09be\u0987\u09a8\u09bf (\u09ab\u09be\u0981\u0995\u09be \u09af\u09be\u09ac\u09c7)"
+    where = ", ".join(LABEL[t] for t in targets)
+    if ts == 0.0:
+        await msg.reply_text(f"\u098f\u0996\u09a8\u0987 \u09aa\u09cb\u09b8\u09cd\u099f \u0995\u09b0\u099b\u09bf: {fname} -> {where} ({cap_note})")
+        res = await post_job(job)
+        await msg.reply_text("\n".join(res))
+        return
+    jobs = load_jobs()
+    jobs.append(job)
+    save_jobs(jobs)
+    await msg.reply_text(f"\u09a0\u09bf\u0995 \u0986\u099b\u09c7 \u2705 {fname} -> {where}\n\u09b8\u09ae\u09af\u09bc: {job['when']}\n({cap_note})")
 
 
 async def on_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     try:
         if msg.photo:
-            tgf, kind, ext = msg.photo[-1], "image", ".jpg"
+            tgf, ext = msg.photo[-1], ".jpg"
         elif msg.video:
-            tgf, kind, ext = msg.video, "video", ".mp4"
+            tgf, ext = msg.video, ".mp4"
         else:
-            d = msg.document
-            ext = os.path.splitext(d.file_name or "")[1].lower()
-            kind = "video" if ext in VIDEO_EXT else "image" if ext in IMAGE_EXT else None
-            if not kind:
+            tgf = msg.document
+            ext = os.path.splitext(tgf.file_name or "")[1].lower()
+            if ext not in VIDEO_EXT | IMAGE_EXT:
                 await msg.reply_text("Send a photo, or an mp4/mov video.")
                 return
-            tgf = d
-        name = new_name(ext)
+        name = secrets.token_urlsafe(10) + ext
         f = await tgf.get_file()
         await f.download_to_drive(os.path.join(MEDIA, name))
     except Exception as e:
-        await msg.reply_text(f"Could not download the file ({e}). Telegram lets bots download up to 20 MB. For bigger videos send a Google Drive link.")
+        await msg.reply_text(f"Could not download the file ({e}). Telegram allows up to 20 MB.")
         return
-    plan = await parse_command(msg.caption or "")
-    await process(update, name, kind, plan)
-
-
-async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.message
-    text = msg.text or ""
-    plan = await parse_command(text)
-    m = re.search(r"https://drive\.google\.com/\S+", text)
-    ref = plan.get("drive") or (m.group(0) if m else None)
-    if not ref:
-        await msg.reply_text(HELP)
-        return
-    await msg.reply_text("Downloading from Drive...")
-    try:
-        name, kind = await asyncio.get_running_loop().run_in_executor(None, drive_download, ref)
-    except Exception as e:
-        await msg.reply_text(f"Drive download failed: {e}")
-        return
-    await process(update, name, kind, plan)
+    await msg.reply_text(f"Public link:\n{BASE_URL}/m/{name}")
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -247,12 +272,29 @@ async def cmd_myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"Your Telegram user ID: {update.effective_user.id}")
 
 
+async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        items = await drive_list()
+    except Exception as e:
+        await update.message.reply_text(f"Drive error: {e}")
+        return
+    await update.message.reply_text("\n".join(n for _, n in items) if items else "Drive \u09ab\u09cb\u09b2\u09cd\u09a1\u09be\u09b0 \u09ab\u09be\u0981\u0995\u09be")
+
+
 async def cmd_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     jobs = load_jobs()
     if not jobs:
-        await update.message.reply_text("No scheduled posts.")
+        await update.message.reply_text("\u0995\u09cb\u09a8\u09cb \u09b8\u09ae\u09af\u09bc \u09a0\u09bf\u0995 \u0995\u09b0\u09be \u09aa\u09cb\u09b8\u09cd\u099f \u09a8\u09c7\u0987\u0964")
         return
-    await update.message.reply_text("\n".join(f"{j['when']} -> {', '.join(j['targets'])} ({j['kind']})" for j in jobs))
+    await update.message.reply_text("\n".join(f"{j['when']}  {j['name']} -> {', '.join(LABEL[t] for t in j['targets'])}" for j in jobs))
+
+
+async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = (context.args[0] if context.args else "").lower()
+    jobs = load_jobs()
+    keep = [j for j in jobs if not (q and stem(j["name"]).startswith(q))]
+    save_jobs(keep)
+    await update.message.reply_text(f"\u09ac\u09be\u09a4\u09bf\u09b2 \u0995\u09b0\u09be \u09b9\u09b2\u09cb: {len(jobs) - len(keep)}\u099f\u09be")
 
 
 async def scheduler(application):
@@ -265,9 +307,9 @@ async def scheduler(application):
                 continue
             save_jobs([j for j in jobs if j not in due])
             for j in due:
-                res = await publish(j["kind"], f"{BASE_URL}/m/{j['name']}", j["caption"], j["targets"])
+                res = await post_job(j)
                 if OWNER:
-                    await application.bot.send_message(OWNER, "Scheduled post:\n" + "\n".join(res))
+                    await application.bot.send_message(OWNER, f"{j['name']} ({j['when']}):\n" + "\n".join(res))
         except Exception:
             log.exception("scheduler failed")
 
@@ -297,17 +339,24 @@ async def main():
         await asyncio.Event().wait()
 
     application = Application.builder().token(TOKEN).build()
-    owner_filter = filters.User(user_id=OWNER) if OWNER else filters.User(user_id=1)
+    of = filters.User(user_id=OWNER) if OWNER else filters.User(user_id=1)
     application.add_handler(CommandHandler("myid", cmd_myid))
-    application.add_handler(CommandHandler(["start", "help"], cmd_help, filters=owner_filter))
-    application.add_handler(CommandHandler("jobs", cmd_jobs, filters=owner_filter))
-    application.add_handler(MessageHandler(owner_filter & (filters.PHOTO | filters.VIDEO | filters.Document.ALL), on_media))
-    application.add_handler(MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, on_text))
+    application.add_handler(CommandHandler(["start", "help"], cmd_help, filters=of))
+    application.add_handler(CommandHandler("list", cmd_list, filters=of))
+    application.add_handler(CommandHandler("jobs", cmd_jobs, filters=of))
+    application.add_handler(CommandHandler("cancel", cmd_cancel, filters=of))
+    application.add_handler(MessageHandler(of & (filters.PHOTO | filters.VIDEO | filters.Document.ALL), on_media))
+    application.add_handler(MessageHandler(of & filters.TEXT & ~filters.COMMAND, on_text))
     await application.initialize()
     await application.start()
     await application.updater.start_polling()
     asyncio.create_task(scheduler(application))
     log.info("bot started (owner id %s)", OWNER)
+    if OWNER:
+        try:
+            await application.bot.send_message(OWNER, "\u09ac\u099f \u099a\u09be\u09b2\u09c1 \u09b9\u09af\u09bc\u09c7\u099b\u09c7 \u2705 /start \u09b2\u09bf\u0996\u09b2\u09c7 \u09a8\u09bf\u09af\u09bc\u09ae \u09a6\u09c7\u0996\u09be\u09ac\u09c7\u0964")
+        except Exception:
+            log.exception("startup message failed")
     await asyncio.Event().wait()
 
 
