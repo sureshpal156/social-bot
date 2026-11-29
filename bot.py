@@ -104,7 +104,8 @@ def stem(n):
 
 def find_video(items, q):
     q = q.lower()
-    vids = [(i, n) for i, n in items if os.path.splitext(n)[1].lower() in VIDEO_EXT and stem(n).startswith(q)]
+    ok = VIDEO_EXT | {""}
+    vids = [(i, n) for i, n in items if os.path.splitext(n)[1].lower() in ok and stem(n).startswith(q)]
     exact = [v for v in vids if stem(v[1]) == q]
     return exact or vids
 
