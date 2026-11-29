@@ -142,7 +142,7 @@ def parse_rpc(r):
     return r.json() if r.text.strip() else {}
 
 
-async def zapier_call(tool, args):
+async def zapier_call(tool, args, pre=None):
     if not ZAPIER_URL:
         raise RuntimeError("ZAPIER_MCP_URL is not set")
     hdr = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
@@ -160,6 +160,11 @@ async def zapier_call(tool, args):
         await rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "social-bot", "version": "1.0"}}})
         await rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, notify=True)
         await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        for n, (ptool, pargs) in enumerate(pre or []):
+            try:
+                await rpc({"jsonrpc": "2.0", "id": 10 + n, "method": "tools/call", "params": {"name": ptool, "arguments": pargs}})
+            except Exception:
+                log.exception("pre-call failed")
         msg = await rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args}})
     if not msg:
         raise RuntimeError("empty answer from Zapier")
@@ -188,7 +193,8 @@ async def post_job(job):
                 args = {"selected_api": "FacebookV2CLIAPI", "action": "page_video", "tool_name": "facebook_pages_create_page_video", "params": {"page": PAGES[t], "source": url, "description": caption, "title": title}}
             else:
                 args = {"selected_api": "YouTubeV4CLIAPI", "action": "upload_video", "tool_name": "youtube_upload_video", "params": {"video": url, "title": title, "description": caption, "privacy_status": "public", "made_for_kids": False, "notify_subscribers": False}}
-            txt = await zapier_call("execute_zapier_write_action", args)
+            pre = [("inspect_zapier_actions", {"selected_api": args["selected_api"], "tool_name": args["tool_name"]})]
+            txt = await zapier_call("execute_zapier_write_action", args, pre)
             out.append(f"{LABEL[t]}: OK {txt[:150]}")
         except Exception as e:
             out.append(f"{LABEL[t]}: FAILED {e}")
