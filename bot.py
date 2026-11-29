@@ -142,10 +142,16 @@ def parse_rpc(r):
     return r.json() if r.text.strip() else {}
 
 
+def rtext(msg):
+    res = (msg or {}).get("result") or {}
+    return " ".join(x.get("text", "") for x in res.get("content", []) if isinstance(x, dict))
+
+
 async def zapier_call(tool, args, pre=None):
     if not ZAPIER_URL:
         raise RuntimeError("ZAPIER_MCP_URL is not set")
     hdr = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    dbg = ""
     async with httpx.AsyncClient(timeout=900) as c:
 
         async def rpc(payload, notify=False):
@@ -159,21 +165,24 @@ async def zapier_call(tool, args, pre=None):
 
         await rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "social-bot", "version": "1.0"}}})
         await rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, notify=True)
-        await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        tl = await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        names = [t.get("name") for t in ((tl or {}).get("result") or {}).get("tools", [])]
+        dbg = f" | tools={names}"
         for n, (ptool, pargs) in enumerate(pre or []):
             try:
-                await rpc({"jsonrpc": "2.0", "id": 10 + n, "method": "tools/call", "params": {"name": ptool, "arguments": pargs}})
-            except Exception:
-                log.exception("pre-call failed")
+                pm = await rpc({"jsonrpc": "2.0", "id": 10 + n, "method": "tools/call", "params": {"name": ptool, "arguments": pargs}})
+                dbg += f" | inspect={rtext(pm)[:500]}"
+            except Exception as e:
+                dbg += f" | inspect failed: {e}"
         msg = await rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args}})
     if not msg:
-        raise RuntimeError("empty answer from Zapier")
+        raise RuntimeError("empty answer from Zapier" + dbg)
     if "error" in msg:
-        raise RuntimeError(json.dumps(msg["error"])[:300])
+        raise RuntimeError(json.dumps(msg["error"])[:300] + dbg)
     res = msg.get("result", {})
-    text = " ".join(x.get("text", "") for x in res.get("content", []) if isinstance(x, dict))
-    if res.get("isError"):
-        raise RuntimeError(text[:300] or "Zapier error")
+    text = rtext(msg)
+    if res.get("isError") or '"error"' in text[:40]:
+        raise RuntimeError((text[:300] or "Zapier error") + dbg)
     return text
 
 
@@ -193,7 +202,7 @@ async def post_job(job):
                 args = {"selected_api": "FacebookV2CLIAPI", "action": "page_video", "tool_name": "facebook_pages_create_page_video", "params": {"page": PAGES[t], "source": url, "description": caption, "title": title}}
             else:
                 args = {"selected_api": "YouTubeV4CLIAPI", "action": "upload_video", "tool_name": "youtube_upload_video", "params": {"video": url, "title": title, "description": caption, "privacy_status": "public", "made_for_kids": False, "notify_subscribers": False}}
-            pre = [("inspect_zapier_actions", {"selected_api": args["selected_api"], "tool_name": args["tool_name"]})]
+            pre = [("inspect_zapier_actions", {"selected_api": args["selected_api"]})]
             txt = await zapier_call("execute_zapier_write_action", args, pre)
             out.append(f"{LABEL[t]}: OK {txt[:150]}")
         except Exception as e:
@@ -304,6 +313,15 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"\u09ac\u09be\u09a4\u09bf\u09b2 \u0995\u09b0\u09be \u09b9\u09b2\u09cb: {len(jobs) - len(keep)}\u099f\u09be")
 
 
+async def cmd_zapier(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        pre = [("inspect_zapier_actions", {"selected_api": "FacebookV2CLIAPI"})]
+        await zapier_call("inspect_zapier_actions", {"selected_api": "YouTubeV4CLIAPI"}, pre)
+        await update.message.reply_text("zapier ok")
+    except Exception as e:
+        await update.message.reply_text(f"zapier check: {e}"[:3500])
+
+
 async def scheduler(application):
     while True:
         await asyncio.sleep(20)
@@ -316,7 +334,7 @@ async def scheduler(application):
             for j in due:
                 res = await post_job(j)
                 if OWNER:
-                    await application.bot.send_message(OWNER, f"{j['name']} ({j['when']}):\n" + "\n".join(res))
+                    await application.bot.send_message(OWNER, (f"{j['name']} ({j['when']}):\n" + "\n".join(res))[:3900])
         except Exception:
             log.exception("scheduler failed")
 
@@ -352,6 +370,7 @@ async def main():
     application.add_handler(CommandHandler("list", cmd_list, filters=of))
     application.add_handler(CommandHandler("jobs", cmd_jobs, filters=of))
     application.add_handler(CommandHandler("cancel", cmd_cancel, filters=of))
+    application.add_handler(CommandHandler("zapier", cmd_zapier, filters=of))
     application.add_handler(MessageHandler(of & (filters.PHOTO | filters.VIDEO | filters.Document.ALL), on_media))
     application.add_handler(MessageHandler(of & filters.TEXT & ~filters.COMMAND, on_text))
     await application.initialize()
