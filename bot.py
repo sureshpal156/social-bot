@@ -43,6 +43,8 @@ HELP = (
     "mishti 6pm\n"
     "mishti now\n"
     "mishti 18:00 kal   (\u0995\u09be\u09b2\u0995\u09c7\u09b0 \u099c\u09a8\u09cd\u09af)\n\n"
+    "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09b8\u09b9: \u09b8\u09ae\u09af\u09bc\u09c7\u09b0 \u09aa\u09b0\u09c7 | \u09a6\u09bf\u09af\u09bc\u09c7 \u09b2\u09bf\u0996\u09c1\u09a8\n"
+    "mishti 6pm | \u098f\u0996\u09be\u09a8\u09c7 \u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 #hashtag\n\n"
     "\u09a1\u09bf\u09ab\u09b2\u09cd\u099f: FX Pulse Bangla + YouTube\n"
     "\u09b6\u09c1\u09a7\u09c1 \u098f\u0995\u099f\u09be\u09b0 \u099c\u09a8\u09cd\u09af \u09b2\u09bf\u0996\u09c1\u09a8: fx, yt, deep (\u09af\u09c7\u09ae\u09a8 mishti 12:30 yt)\n\n"
     "/list  - Drive-\u098f\u09b0 \u09ab\u09be\u0987\u09b2\u0997\u09c1\u09b2\u09cb\n"
@@ -170,7 +172,7 @@ async def zapier_call(tool, args, pre=None):
         for n, (ptool, pargs) in enumerate(pre or []):
             try:
                 pm = await rpc({"jsonrpc": "2.0", "id": 10 + n, "method": "tools/call", "params": {"name": ptool, "arguments": pargs}})
-                dbg += f" | {ptool}={rtext(pm)[:300]}"
+                dbg += f" | {ptool}={rtext(pm)[:200]}"
             except Exception as e:
                 dbg += f" | {ptool} failed: {e}"
         msg = await rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args}})
@@ -187,20 +189,21 @@ async def zapier_call(tool, args, pre=None):
 
 async def post_job(job):
     url = f"https://drive.google.com/uc?export=download&id={job['file_id']}"
-    caption = ""
-    if job.get("caption_id"):
+    caption = (job.get("caption") or "").strip()
+    if not caption and job.get("caption_id"):
         try:
             caption = await fetch_text(job["caption_id"])
         except Exception:
             log.exception("caption fetch failed")
     title = (caption.splitlines()[0] if caption else "")[:95] or stem(job["name"])
+    desc = caption or title
     out = []
     for t in job["targets"]:
         try:
             if t in ("fx", "deep"):
-                args = {"selected_api": "FacebookV2CLIAPI", "action": "page_video", "tool_name": "facebook_pages_create_page_video", "params": {"page": PAGES[t], "source": url, "description": caption, "title": title}}
+                args = {"selected_api": "FacebookV2CLIAPI", "action": "page_video", "tool_name": "facebook_pages_create_page_video", "params": {"page": PAGES[t], "source": url, "description": desc, "title": title}}
             else:
-                args = {"selected_api": "YouTubeV4CLIAPI", "action": "upload_video", "tool_name": "youtube_upload_video", "params": {"video": url, "title": title, "description": caption, "privacy_status": "public", "made_for_kids": False, "notify_subscribers": False}}
+                args = {"selected_api": "YouTubeV4CLIAPI", "action": "upload_video", "tool_name": "youtube_upload_video", "params": {"video": url, "title": title, "description": desc, "privacy_status": "public", "made_for_kids": False, "notify_subscribers": False}}
             sel = args["selected_api"]
             pre = [
                 ("enable_zapier_action", {"selected_api": sel, "app_display_name": APPNAME[sel]}),
@@ -215,7 +218,9 @@ async def post_job(job):
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
-    parts = (msg.text or "").split()
+    head, _, cap = (msg.text or "").partition("|")
+    cap = cap.strip()
+    parts = head.split()
     if len(parts) < 2:
         await msg.reply_text(HELP)
         return
@@ -247,8 +252,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text("\u098f\u0995\u09be\u09a7\u09bf\u0995 \u09ae\u09bf\u09b2\u09c7\u099b\u09c7, \u09aa\u09c1\u09b0\u09cb \u09a8\u09be\u09ae \u09b2\u09bf\u0996\u09c1\u09a8: " + ", ".join(n for _, n in vids))
         return
     fid, fname = vids[0]
-    job = {"ts": ts, "file_id": fid, "name": fname, "caption_id": find_caption(items, fname, q), "targets": targets, "when": "now" if ts == 0.0 else datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d %H:%M")}
-    cap_note = "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09ab\u09be\u0987\u09b2 \u0986\u099b\u09c7" if job["caption_id"] else "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09ab\u09be\u0987\u09b2 \u09aa\u09be\u0987\u09a8\u09bf (\u09ab\u09be\u0981\u0995\u09be \u09af\u09be\u09ac\u09c7)"
+    job = {"ts": ts, "file_id": fid, "name": fname, "caption": cap, "caption_id": find_caption(items, fname, q), "targets": targets, "when": "now" if ts == 0.0 else datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d %H:%M")}
+    if cap:
+        cap_note = "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09a6\u09c7\u0993\u09af\u09bc\u09be \u09b9\u09af\u09bc\u09c7\u099b\u09c7"
+    elif job["caption_id"]:
+        cap_note = "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09ab\u09be\u0987\u09b2 \u0986\u099b\u09c7"
+    else:
+        cap_note = "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09a8\u09c7\u0987, \u09ab\u09be\u0987\u09b2\u09c7\u09b0 \u09a8\u09be\u09ae \u09ac\u09b8\u09ac\u09c7"
     where = ", ".join(LABEL[t] for t in targets)
     if ts == 0.0:
         await msg.reply_text(f"\u098f\u0996\u09a8\u0987 \u09aa\u09cb\u09b8\u09cd\u099f \u0995\u09b0\u099b\u09bf: {fname} -> {where} ({cap_note})")
