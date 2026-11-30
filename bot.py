@@ -38,21 +38,17 @@ for d in (DATA, MEDIA):
     os.makedirs(d, exist_ok=True)
 
 HELP = (
-    "\u09ab\u09be\u0987\u09b2\u09c7\u09b0 \u09a8\u09be\u09ae \u0986\u09b0 \u09b8\u09ae\u09af\u09bc \u09b2\u09bf\u0996\u09c1\u09a8, \u09af\u09c7\u09ae\u09a8:\n"
-    "mishti 12:30\n"
-    "mishti 6pm\n"
-    "mishti now\n"
-    "mishti 18:00 kal   (\u0995\u09be\u09b2\u0995\u09c7\u09b0 \u099c\u09a8\u09cd\u09af)\n\n"
-    "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09b8\u09b9: \u09b8\u09ae\u09af\u09bc\u09c7\u09b0 \u09aa\u09b0\u09c7 | \u09a6\u09bf\u09af\u09bc\u09c7 \u09b2\u09bf\u0996\u09c1\u09a8\n"
-    "mishti 6pm | \u098f\u0996\u09be\u09a8\u09c7 \u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 #hashtag\n\n"
-    "\u09a1\u09bf\u09ab\u09b2\u09cd\u099f: FX Pulse Bangla + YouTube\n"
-    "\u09b6\u09c1\u09a7\u09c1 \u098f\u0995\u099f\u09be\u09b0 \u099c\u09a8\u09cd\u09af \u09b2\u09bf\u0996\u09c1\u09a8: fx, yt, deep (\u09af\u09c7\u09ae\u09a8 mishti 12:30 yt)\n\n"
-    "/list  - Drive-\u098f\u09b0 \u09ab\u09be\u0987\u09b2\u0997\u09c1\u09b2\u09cb\n"
-    "/jobs  - \u09b8\u09ae\u09af\u09bc \u09a0\u09bf\u0995 \u0995\u09b0\u09be \u09aa\u09cb\u09b8\u09cd\u099f\n"
-    "/cancel mishti  - \u09ac\u09be\u09a4\u09bf\u09b2"
+    "ফাইলের নাম, সময় আর ক্যাপশন লিখুন, যেমন:\n"
+    "mela 7.00 am fx, Caption: মেলায় নাচতে গিয়ে কি হলো! #FXPulse\n\n"
+    "mela 6pm | ক্যাপশন #tag   (| দিয়েও চলবে)\n"
+    "mela now   (এখনই)\n"
+    "mela 8am kal   (কালকের জন্য)\n\n"
+    "ডিফল্ট: FX Pulse Bangla + YouTube\n"
+    "শুধু একটার জন্য: fx, yt, deep লিখুন\n\n"
+    "/list - Drive-এর ফাইলগুলো\n"
+    "/jobs - সময় ঠিক করা পোস্ট\n"
+    "/cancel mela - বাতিল"
 )
-
-TIME_RE = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", re.I)
 
 
 def load_jobs():
@@ -68,14 +64,7 @@ def save_jobs(jobs):
         json.dump(jobs, f)
 
 
-def parse_when(tok, tomorrow):
-    t = tok.lower()
-    if t == "now":
-        return 0.0
-    m = TIME_RE.match(t)
-    if not m:
-        return None
-    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()
+def to_ts(h, mi, ap, tomorrow):
     if ap == "pm" and h < 12:
         h += 12
     if ap == "am" and h == 12:
@@ -89,6 +78,40 @@ def parse_when(tok, tomorrow):
     elif dt <= now:
         dt = dt + timedelta(days=1)
     return dt.timestamp()
+
+
+def split_caption(text):
+    m = re.search(r"\bcaption\b\s*[:\uff1a=]?|\|", text, re.I)
+    if not m:
+        return text, ""
+    return text[: m.start()], text[m.end():].strip()
+
+
+def parse_head(head):
+    toks = head.replace(",", " ").split()
+    if len(toks) < 2:
+        return None
+    q = toks[0]
+    rest = " ".join(toks[1:]).lower()
+    tomorrow = bool(re.search(r"\b(kal|tomorrow)\b", rest))
+    targets = []
+    for w, k in (("fx", "fx"), ("facebook", "fx"), ("yt", "yt"), ("youtube", "yt"), ("deep", "deep")):
+        if re.search(rf"\b{w}\b", rest) and k not in targets:
+            targets.append(k)
+    targets = targets or ["fx", "yt"]
+    if re.search(r"\bnow\b", rest):
+        return q, targets, 0.0
+    m = (
+        re.search(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b", rest)
+        or re.search(r"\b(\d{1,2})[:.](\d{2})()", rest)
+        or re.search(r"\b(\d{1,2})()()\b", rest)
+    )
+    if not m:
+        return None
+    ts = to_ts(int(m.group(1)), int(m.group(2) or 0), m.group(3) or "", tomorrow)
+    if ts is None:
+        return None
+    return q, targets, ts
 
 
 async def drive_list():
@@ -218,57 +241,46 @@ async def post_job(job):
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
-    head, _, cap = (msg.text or "").partition("|")
-    cap = cap.strip()
-    parts = head.split()
-    if len(parts) < 2:
+    head, cap = split_caption(msg.text or "")
+    cmd = parse_head(head)
+    if not cmd:
         await msg.reply_text(HELP)
         return
-    q = parts[0]
-    tomorrow = any(p.lower() in ("kal", "tomorrow") for p in parts[1:])
-    targets = [p.lower() for p in parts[1:] if p.lower() in ("fx", "yt", "deep")] or ["fx", "yt"]
-    ts = None
-    for p in parts[1:]:
-        ts = parse_when(p, tomorrow)
-        if ts is not None:
-            break
-    if ts is None:
-        await msg.reply_text(HELP)
-        return
+    q, targets, ts = cmd
     try:
         items = await drive_list()
     except Exception as e:
-        await msg.reply_text(f"Drive \u09a5\u09c7\u0995\u09c7 \u09a4\u09be\u09b2\u09bf\u0995\u09be \u0986\u09a8\u09a4\u09c7 \u09aa\u09be\u09b0\u09bf\u09a8\u09bf: {e}")
+        await msg.reply_text(f"Drive থেকে তালিকা আনতে পারিনি: {e}")
         return
     if not items:
-        await msg.reply_text("Drive \u09ab\u09cb\u09b2\u09cd\u09a1\u09be\u09b0\u09c7 \u0995\u09bf\u099b\u09c1 \u09aa\u09be\u0987\u09a8\u09bf\u0964 \u09ab\u09cb\u09b2\u09cd\u09a1\u09be\u09b0 Anyone with the link \u0995\u09b0\u09be \u0986\u099b\u09c7 \u0995\u09bf?")
+        await msg.reply_text("Drive ফোল্ডারে কিছু পাইনি। ফোল্ডার Anyone with the link করা আছে কি?")
         return
     vids = find_video(items, q)
     if not vids:
         names = ", ".join(n for _, n in items)
-        await msg.reply_text(f"'{q}' \u09a8\u09be\u09ae\u09c7\u09b0 \u09ad\u09bf\u09a1\u09bf\u0993 \u09aa\u09be\u0987\u09a8\u09bf\u0964 \u09ab\u09cb\u09b2\u09cd\u09a1\u09be\u09b0\u09c7 \u0986\u099b\u09c7: {names}")
+        await msg.reply_text(f"'{q}' নামের ভিডিও পাইনি। ফোল্ডারে আছে: {names}")
         return
     if len(vids) > 1:
-        await msg.reply_text("\u098f\u0995\u09be\u09a7\u09bf\u0995 \u09ae\u09bf\u09b2\u09c7\u099b\u09c7, \u09aa\u09c1\u09b0\u09cb \u09a8\u09be\u09ae \u09b2\u09bf\u0996\u09c1\u09a8: " + ", ".join(n for _, n in vids))
+        await msg.reply_text("একাধিক মিলেছে, পুরো নাম লিখুন: " + ", ".join(n for _, n in vids))
         return
     fid, fname = vids[0]
     job = {"ts": ts, "file_id": fid, "name": fname, "caption": cap, "caption_id": find_caption(items, fname, q), "targets": targets, "when": "now" if ts == 0.0 else datetime.fromtimestamp(ts, TZ).strftime("%Y-%m-%d %H:%M")}
     if cap:
-        cap_note = "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09a6\u09c7\u0993\u09af\u09bc\u09be \u09b9\u09af\u09bc\u09c7\u099b\u09c7"
+        cap_note = "ক্যাপশন দেওয়া হয়েছে"
     elif job["caption_id"]:
-        cap_note = "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09ab\u09be\u0987\u09b2 \u0986\u099b\u09c7"
+        cap_note = "ক্যাপশন ফাইল আছে"
     else:
-        cap_note = "\u0995\u09cd\u09af\u09be\u09aa\u09b6\u09a8 \u09a8\u09c7\u0987, \u09ab\u09be\u0987\u09b2\u09c7\u09b0 \u09a8\u09be\u09ae \u09ac\u09b8\u09ac\u09c7"
+        cap_note = "ক্যাপশন নেই, ফাইলের নাম বসবে"
     where = ", ".join(LABEL[t] for t in targets)
     if ts == 0.0:
-        await msg.reply_text(f"\u098f\u0996\u09a8\u0987 \u09aa\u09cb\u09b8\u09cd\u099f \u0995\u09b0\u099b\u09bf: {fname} -> {where} ({cap_note})")
+        await msg.reply_text(f"এখনই পোস্ট করছি: {fname} -> {where} ({cap_note})")
         res = await post_job(job)
         await msg.reply_text("\n".join(res)[:3900])
         return
     jobs = load_jobs()
     jobs.append(job)
     save_jobs(jobs)
-    await msg.reply_text(f"\u09a0\u09bf\u0995 \u0986\u099b\u09c7 \u2705 {fname} -> {where}\n\u09b8\u09ae\u09af\u09bc: {job['when']}\n({cap_note})")
+    await msg.reply_text(f"ঠিক আছে ✅ {fname} -> {where}\nসময়: {job['when']}\n({cap_note})")
 
 
 async def on_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -307,13 +319,13 @@ async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(f"Drive error: {e}")
         return
-    await update.message.reply_text("\n".join(n for _, n in items) if items else "Drive \u09ab\u09cb\u09b2\u09cd\u09a1\u09be\u09b0 \u09ab\u09be\u0981\u0995\u09be")
+    await update.message.reply_text("\n".join(n for _, n in items) if items else "Drive ফোল্ডার ফাঁকা")
 
 
 async def cmd_jobs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     jobs = load_jobs()
     if not jobs:
-        await update.message.reply_text("\u0995\u09cb\u09a8\u09cb \u09b8\u09ae\u09af\u09bc \u09a0\u09bf\u0995 \u0995\u09b0\u09be \u09aa\u09cb\u09b8\u09cd\u099f \u09a8\u09c7\u0987\u0964")
+        await update.message.reply_text("কোনো সময় ঠিক করা পোস্ট নেই।")
         return
     await update.message.reply_text("\n".join(f"{j['when']}  {j['name']} -> {', '.join(LABEL[t] for t in j['targets'])}" for j in jobs))
 
@@ -323,7 +335,7 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     jobs = load_jobs()
     keep = [j for j in jobs if not (q and stem(j["name"]).startswith(q))]
     save_jobs(keep)
-    await update.message.reply_text(f"\u09ac\u09be\u09a4\u09bf\u09b2 \u0995\u09b0\u09be \u09b9\u09b2\u09cb: {len(jobs) - len(keep)}\u099f\u09be")
+    await update.message.reply_text(f"বাতিল করা হলো: {len(jobs) - len(keep)}টা")
 
 
 async def cmd_zapier(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -396,7 +408,7 @@ async def main():
     log.info("bot started (owner id %s)", OWNER)
     if OWNER:
         try:
-            await application.bot.send_message(OWNER, "\u09ac\u099f \u099a\u09be\u09b2\u09c1 \u09b9\u09af\u09bc\u09c7\u099b\u09c7 \u2705 /start \u09b2\u09bf\u0996\u09b2\u09c7 \u09a8\u09bf\u09af\u09bc\u09ae \u09a6\u09c7\u0996\u09be\u09ac\u09c7\u0964")
+            await application.bot.send_message(OWNER, "বট চালু হয়েছে ✅ /start লিখলে নিয়ম দেখাবে।")
         except Exception:
             log.exception("startup message failed")
     await asyncio.Event().wait()
